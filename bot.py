@@ -606,7 +606,7 @@ COMMANDS = {
     'menu':'Главное меню','debts':'Мои долги','check':'Проверить сейчас',
     'next':'Следующая проверка','teachers':'Где преподаватели',
     'plan':'План на завтра','today':'Расписание на сегодня','tomorrow':'Расписание на завтра',
-    'stats':'Статистика','notes':'Заметки','settings':'Настройки','cancel':'Отменить ввод заметки'
+    'stats':'Статистика','notes':'Заметки и файлы','settings':'Настройки','cancel':'Отменить ввод заметки'
 }
 
 
@@ -672,9 +672,11 @@ def command(event, owner):
         return None
     if cb:
         action=cb.get('data','')
-        if action in COMMANDS or re.fullmatch(r'(edit|clear):[a-f0-9]{16}|toggle:(plan|alerts|quiet|recovery)',action):
+        if action in COMMANDS or re.fullmatch(r'(edit|clear|open|remove|drop):[a-f0-9]{16}|page:[a-f0-9]{16}:[0-9]{1,6}|toggle:(plan|alerts|quiet|recovery)',action):
             return action
         return None
+    if any(msg.get(kind) for kind in MEDIA):
+        return 'attach'
     text=msg.get('text','').strip()
     if not text:
         return None
@@ -723,48 +725,140 @@ def statistics(rows,ts):
     return '\n'.join(lines)
 
 
-def note_menu(cfg,rows,action,text,ts):
+MEDIA = {'document':('sendDocument','Документ'), 'photo':('sendPhoto','Фото'),
+         'video':('sendVideo','Видео'), 'audio':('sendAudio','Аудио'),
+         'voice':('sendVoice','Голосовое'), 'animation':('sendAnimation','Анимация')}
+
+
+def attachment(message):
+    for kind in ('animation','document','photo','video','audio','voice'):
+        obj=message.get(kind)
+        if not obj:
+            continue
+        if kind=='photo':
+            obj=obj[-1]
+        name=clean(obj.get('file_name') or MEDIA[kind][1])[:160]
+        return dict(kind=kind,file=obj['file_id'],name=name,
+                    caption=message.get('caption','')[:1024],message=message.get('message_id'))
+
+
+def note_menu(cfg,rows,action,text,ts,message=None):
     notes=read_data('notes',{})
     ids=read_data('ids',{})
+    files=read_data('attachments',{})
     for k in rows:
         if k not in ids:
             ids[k]=secrets.token_hex(8)
     store_data('ids',ids)
     pending=read_data('pending',{})
-    if action=='input':
+    back=[('‹ Все заметки','notes')]
+
+    def card(k,page=0,status=''):
+        ident=ids[k]
+        entries=list(reversed(list(files.get(k,{}).items())))
+        page=min(page,max(0,(len(entries)-1)//6))
+        course=rows[k].split(' — ')[0] if k in rows else files[k][entries[0][0]]['course']
+        lines=[status,'📚 '+course,notes.get(k,'Без текста'),f'📎 Вложения: {len(entries)}']
+        buttons=[]
+        for fid,info in entries[page*6:page*6+6]:
+            desc=info['name']
+            if info['caption']:
+                desc+=' · '+clean(info['caption'])
+            buttons.append([('📎 '+desc[:44],'open:'+fid),('Убрать','remove:'+fid)])
+        nav=[]
+        if page:
+            nav.append(('← Назад',f'page:{ident}:{page-1}'))
+        if (page+1)*6<len(entries):
+            nav.append(('Ещё →',f'page:{ident}:{page+1}'))
+        if nav:
+            buttons.append(nav)
+        if k in rows:
+            store_data('pending',{'key':k,'expires':ts+600})
+            lines.append('Пришли файлы или фото в этот чат. Подпись сохранится с файлом. Отдельное текстовое сообщение заменит текст заметки. Время на отправку — 10 минут.')
+            if k in notes:
+                buttons.append([('Очистить только текст','clear:'+ident)])
+        else:
+            lines.append('Долг закрыт. Вложения доступны для просмотра.')
+        return reply(cfg,'\n\n'.join(x for x in lines if x),keyboard(*buttons,back))
+
+    if action in ('input','attach'):
         k=pending.get('key')
         if k not in rows or pending.get('expires',0)<ts:
             store_data('pending',{})
-            return reply(cfg,'Выбери действие. Для записи выбери предмет в разделе «Заметки».',BOTTOM)
+            return reply(cfg,'Сначала открой «Заметки», выбери предмет и отправь сообщение ещё раз.',keyboard([('📝 Заметки','notes')]))
+        if action=='attach':
+            info=attachment(message)
+            if not info:
+                return reply(cfg,'Отправь вложение как документ.',keyboard(back))
+            items=files.setdefault(k,{})
+            if info['message'] is not None and any(x['message']==info['message'] for x in items.values()):
+                return
+            course=rows[k].split(' — ')[0]
+            info['course']=course
+            items[secrets.token_hex(8)]=info
+            store_data('attachments',files)
+            store_data('pending',{'key':k,'expires':ts+600})
+            if message.get('media_group_id'):
+                time.sleep(1)
+            return reply(cfg,f"✅ {course}\n📎 {info['name']}\nМожно отправить ещё файлы.",keyboard([('Открыть вложения','edit:'+ids[k]),('Готово','notes')]))
         if len(text)>500 or len(text.splitlines())>12:
             return reply(cfg,'Сократи заметку до 500 символов и 12 строк.',keyboard([('Отмена','cancel')]))
         notes[k]=text
         store_data('notes',notes)
-    elif ':' in action:
-        mode,ident=action.split(':')
-        k=next((k for k in rows if ids[k]==ident),None)
-        if not k:
-            return reply(cfg,'Этот долг уже не в списке.')
-        if mode=='edit':
-            store_data('pending',{'key':k,'expires':ts+600})
-            buttons=[[('Очистить заметку','clear:'+ident)]] if k in notes else []
-            return reply(cfg,rows[k].split(' — ')[0]+'\n'+notes.get(k,'')+'\nПришли новую заметку одним сообщением в течение 10 минут. Она заменит предыдущую.',keyboard(*buttons,[('Отмена','cancel')]))
-        notes.pop(k,None)
-        store_data('notes',notes)
+        return card(k,status='✅ Текст сохранён')
     store_data('pending',{})
-    lines=['📝 Заметки · выбери предмет для редактирования' if rows else 'Сейчас долгов нет.']
+    if ':' in action:
+        mode,ident,*rest=action.split(':')
+        if mode in ('open','remove','drop'):
+            k=next((k for k,items in files.items() if ident in items),None)
+            if k is None:
+                return reply(cfg,'Вложение уже убрано.',keyboard(back))
+            info=files[k][ident]
+            if mode=='open':
+                method=MEDIA[info['kind']][0]
+                try:
+                    telegram(cfg['token'],method,chat_id=cfg['chat'],caption=info['caption'],
+                             reply_markup=keyboard([('‹ К заметке','edit:'+ids[k])]),
+                             **{info['kind']:info['file']})
+                except (Problem,requests.RequestException):
+                    return reply(cfg,'Telegram не вернул файл. Попробуй ещё раз или прикрепи его заново.',keyboard(back))
+                if k in rows:
+                    store_data('pending',{'key':k,'expires':ts+600})
+                return
+            if mode=='remove':
+                return reply(cfg,'Убрать из заметки «'+info['course']+'» файл «'+info['name']+'»? Сообщения в чате сохранятся.',
+                             keyboard([('Да, убрать','drop:'+ident),('Отмена','edit:'+ids[k])]))
+            del files[k][ident]
+            store_data('attachments',files)
+            if k not in rows and not files[k]:
+                return reply(cfg,'Вложение убрано.',keyboard(back))
+            return card(k,status='Вложение убрано.')
+        k=next((k for k,v in ids.items() if v==ident),None)
+        if k not in rows and not files.get(k):
+            return reply(cfg,'Этот долг уже не в списке.',keyboard(back))
+        if mode=='clear' and k in rows:
+            notes.pop(k,None)
+            store_data('notes',notes)
+        return card(k,int(rest[0]) if rest else 0)
+    lines=['📝 Выбери предмет, чтобы добавить текст, файл или фото.']
     buttons=[]
     for i,(k,v) in enumerate(rows.items(),1):
         course=v.split(' — ')[0]
-        lines.append(f'\n{i}. {course}\n'+notes.get(k,'Без заметки'))
-        buttons.append([(f'{i}. '+course[:48],'edit:'+ids[k])])
+        count=len(files.get(k,{}))
+        lines.append(f'\n{i}. {course} · 📎 {count}\n'+notes.get(k,'Без текста'))
+        buttons.append([(f'{i}. '+course[:40]+(f' · 📎 {count}' if count else ''),'edit:'+ids[k])])
+    for k,items in files.items():
+        if items and k not in rows:
+            buttons.append([('🗂 '+next(iter(items.values()))['course'][:42],'edit:'+ids[k])])
+    if not buttons:
+        lines=['Сейчас долгов нет.']
     reply(cfg,'\n'.join(lines),keyboard(*buttons,BACK))
 
 
 def handle(cfg,action,event,due,ts):
     rows=read_data('debts',{})
     cal=read_data('calendar',{})
-    if action not in ('input','notes') and read_data('pending',{}):
+    if action not in ('input','attach','notes') and read_data('pending',{}):
         store_data('pending',{})
     if action in ('menu','cancel'):
         reply(cfg,'🦉 Мои долги · УлГТУ\n'+next_text(due),BOTTOM)
@@ -784,8 +878,8 @@ def handle(cfg,action,event,due,ts):
         reply(cfg,statistics(rows,ts))
     elif action=='settings' or action.startswith('toggle:'):
         settings(cfg,action)
-    elif action in ('notes','input') or action.startswith(('edit:','clear:')):
-        note_menu(cfg,rows,action,event.get('message',{}).get('text','').strip(),ts)
+    elif action in ('notes','input','attach') or action.startswith(('edit:','clear:','page:','open:','remove:','drop:')):
+        note_menu(cfg,rows,action,event.get('message',{}).get('text','').strip(),ts,event.get('message',{}))
 
 
 def run_check(due):

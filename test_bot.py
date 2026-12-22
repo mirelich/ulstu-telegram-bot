@@ -280,3 +280,72 @@ class Configuration(unittest.TestCase):
             bot.set_group({})
         bot.set_group({'group': '  Тест-01 '})
         self.assertEqual(bot.GROUP, 'Тест-01')
+
+
+class FileNotes(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        for obj in (patch('bot.HOME',Path(d.name)),patch('bot.telegram')):
+            obj.start()
+            self.addCleanup(obj.stop)
+        self.rows=bot.parse(page(a+b))
+        bot.store_data('debts',self.rows)
+        self.cfg={'chat':7,'token':'test'}
+        self.act('notes')
+        self.key=next(iter(self.rows))
+        self.edit='edit:'+bot.read_data('ids',{})[self.key]
+
+    def act(self,action,ts=100,**data):
+        msg={'chat':{'id':7,'type':'private'},'from':{'id':7},**data}
+        e={'message':msg}
+        if action in ('attach','input'):
+            self.assertEqual(bot.command(e,7),action)
+            self.assertIsNone(bot.command(e,8))
+        else:
+            e={'callback_query':{'message':msg,'from':{'id':7},'data':action}}
+            self.assertEqual(bot.command(e,7),action)
+            self.assertIsNone(bot.command(e,8))
+        bot.handle(self.cfg,action,e,700,ts)
+
+    def test_multiple_and_archive(self):
+        self.act(self.edit)
+        self.act('input',text='Моя заметка')
+        for _ in range(2):
+            self.act('attach',document={'file_id':'pdf','file_name':'План.pdf'},caption='Глава 2',message_id=1)
+        self.act('attach',photo=[{'file_id':'small'},{'file_id':'large'}],message_id=2)
+        files=bot.read_data('attachments',{})
+        self.assertEqual(list(files),[self.key])
+        doc,pic=files[self.key]
+        self.assertEqual(bot.read_data('notes',{})[self.key],'Моя заметка')
+        self.act('open:'+doc)
+        self.assertEqual(bot.telegram.call_args.args[1],'sendDocument')
+        self.assertEqual(bot.telegram.call_args.kwargs['caption'],'Глава 2')
+        self.act('clear:'+self.edit.split(':')[1])
+        self.assertEqual(len(bot.read_data('attachments',{})[self.key]),2)
+        bot.store_data('debts',{})
+        self.act('notes')
+        self.act(self.edit)
+        self.act('open:'+pic)
+        self.assertEqual(bot.telegram.call_args.kwargs['photo'],'large')
+        self.act('remove:'+doc)
+        self.assertIn(doc,bot.read_data('attachments',{})[self.key])
+        self.act('drop:'+doc)
+        self.assertEqual(list(bot.read_data('attachments',{})[self.key]),[pic])
+
+    def test_timeout_and_cancel(self):
+        self.act(self.edit)
+        self.act('attach',ts=710,voice={'file_id':'a'})
+        self.act(self.edit)
+        self.act('cancel')
+        self.act('attach',video={'file_id':'b'})
+        self.assertEqual(bot.read_data('attachments',{}),{})
+
+    def test_pages(self):
+        self.act(self.edit)
+        for i in range(8):
+            self.act('attach',document={'file_id':str(i)},message_id=i+1)
+        self.act('page:'+self.edit.split(':')[1]+':1')
+        self.assertIn('Вложения: 8',bot.telegram.call_args.kwargs['text'])

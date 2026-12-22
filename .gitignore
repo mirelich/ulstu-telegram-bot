@@ -1,0 +1,16 @@
+.env*
+*.json
+*.tmp
+*.log
+*.sqlite*
+*.pem
+*.key
+*.py[cod]
+*.zip
+__pycache__/
+.venv/
+env/
+data/
+.ulstu-bot/
+.DS_Store
+login-failed

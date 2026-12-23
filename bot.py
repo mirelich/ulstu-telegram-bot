@@ -296,7 +296,7 @@ def events_for(data,week,now,teacher=None):
     for number,table in data['weeks'].items():
         for day in table['days']:
             date=monday+timedelta(days=7*(int(number)-week+1)+int(day['day']))
-            if not now.date()<=date<=now.date()+timedelta(days=14):
+            if teacher and not now.date()<=date<=now.date()+timedelta(days=14):
                 continue
             for index,lessons in enumerate(day['lessons']):
                 if not lessons:
@@ -329,7 +329,7 @@ def group_data(api,week,now):
     for number,table in data['weeks'].items():
         for day in table['days']:
             days.append(str(monday+timedelta(days=7*(int(number)-week+1)+int(day['day']))))
-    return {'days':days,'group':events_for(data,week,now)}
+    return {'days':sorted(set(days)),'group':events_for(data,week,now),'all_group':True}
 
 
 def calendar_for(rows):
@@ -340,6 +340,29 @@ def calendar_for(rows):
         courses.setdefault(teacher,[]).append(record.split(' — ')[0])
     cal['courses']=courses
     return cal
+
+
+def full_schedule(cal, ts):
+    lines = [f'🗓 Общее расписание · {GROUP}']
+    if not cal.get('all_group') or not cal.get('asof'):
+        return lines[0] + '\nНажми «Проверить сейчас», чтобы загрузить полное расписание.'
+    lines.append(f"Обновлено {local(cal['asof']):%d.%m в %H:%M} · Ульяновск")
+    if ts-cal['asof'] > 6*3600:
+        lines.append('Данные устарели. Для обновления нажми «Проверить сейчас».')
+    days = cal.get('days', [])
+    if days:
+        lines.append(f"Опубликованный период {min(days)} — {max(days)}")
+    by_day = {}
+    for lesson in sorted(cal.get('group', [])):
+        by_day.setdefault(local(lesson[0]).date(), []).append(lesson)
+    if not by_day:
+        lines.append('В опубликованном расписании занятий нет.')
+    weekdays = ('Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье')
+    for day, lessons in by_day.items():
+        lines.append(f'\n📅 {weekdays[day.weekday()]}, {day:%d.%m.%Y}')
+        for start, room, name, prof in lessons:
+            lines.append(f'{period(start)} · ауд. {room}\n{name}'+(f'\n{prof}' if prof else ''))
+    return '\n'.join(lines)
 
 
 def calendar_view(cal,action,ts):
@@ -606,6 +629,7 @@ COMMANDS = {
     'menu':'Главное меню','debts':'Мои долги','check':'Проверить сейчас',
     'next':'Следующая проверка','teachers':'Где преподаватели',
     'plan':'План на завтра','today':'Расписание на сегодня','tomorrow':'Расписание на завтра',
+    'schedule':'Общее расписание группы',
     'stats':'Статистика','notes':'Заметки и файлы','settings':'Настройки','cancel':'Отменить ввод заметки'
 }
 
@@ -627,6 +651,7 @@ def keyboard(*lines):
 MAIN=keyboard([('📚 Мои долги','debts'),('🔄 Проверить сейчас','check')],
               [('👨‍🏫 Преподаватели','teachers'),('🎯 План на завтра','plan')],
               [('📅 Сегодня','today'),('🗓 Завтра','tomorrow')],
+              [('🗓 Общее расписание','schedule')],
               [('📝 Заметки','notes'),('📊 Статистика','stats')],
               [('🕒 Таймер','next'),('⚙️ Настройки','settings')])
 BOTTOM = {
@@ -872,6 +897,8 @@ def handle(cfg,action,event,due,ts):
         for k,record in rows.items():
             lines.append('\n'+record+('\n📝 '+notes[k] if k in notes else ''))
         reply(cfg,'\n'.join(lines),keyboard([('👨‍🏫 Преподаватели','teachers'),('📝 Заметки','notes')],[('🔄 Проверить сейчас','check')],BACK))
+    elif action=='schedule':
+        reply(cfg,full_schedule(cal,ts),keyboard([('Сегодня','today'),('Завтра','tomorrow')],[('🔄 Проверить сейчас','check')],BACK))
     elif action in ('plan','today','tomorrow','teachers'):
         reply(cfg,calendar_view(cal,action,ts),keyboard([('Сегодня','today'),('Завтра','tomorrow')],[('🔄 Проверить сейчас','check')],BACK))
     elif action=='stats':

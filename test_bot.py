@@ -349,3 +349,17 @@ class FileNotes(unittest.TestCase):
             self.act('attach',document={'file_id':str(i)},message_id=i+1)
         self.act('page:'+self.edit.split(':')[1]+':1')
         self.assertIn('Вложения: 8',bot.telegram.call_args.kwargs['text'])
+
+class FullSchedule(unittest.TestCase):
+    def test_published_dates_outside_two_weeks(self):
+        now=bot.datetime(2026,12,23,9,tzinfo=bot.LOCAL)
+        lesson={'group':'Тест-21','nameOfLesson':'Алгебра','room':'101','teacher':'Тестов А Б'}
+        data={'weeks':{str(w):{'days':[{'day':0,'lessons':[[lesson]]}]} for w in (12,16,20)}}
+        with patch.object(bot,'GROUP','Тест-21'):
+            cal=bot.group_data(lambda *args,**kwargs:data,17,now)
+            cal['asof']=now.timestamp()
+            self.assertEqual(len(cal['group']),3)
+            text=bot.full_schedule(cal,now.timestamp())
+            self.assertEqual(text.count('Алгебра'),3)
+            self.assertIn('21.12.2026',text)
+            self.assertEqual(bot.BUTTONS['🗓 Общее расписание'],'schedule')

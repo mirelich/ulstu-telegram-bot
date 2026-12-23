@@ -365,6 +365,81 @@ def full_schedule(cal, ts):
     return '\n'.join(lines)
 
 
+def monday_of(day):
+    return day - timedelta(days=day.weekday())
+
+
+def published_weeks(cal):
+    return sorted({monday_of(datetime.strptime(day, '%Y-%m-%d').date())
+                   for day in cal.get('days', [])})
+
+
+def week_label(monday):
+    return f'{monday:%d.%m}–{monday+timedelta(days=6):%d.%m.%Y}'
+
+
+def show_week(cfg, cal, action, ts):
+    weeks = published_weeks(cal)
+    today = local(ts).date()
+    current = monday_of(today)
+    valid = cal.get('all_group') and cal.get('asof')
+    base_buttons = [('🗓 Всё расписание','schedule'),('🔄 Обновить','check')]
+    if not valid:
+        return reply(cfg,'Расписание ещё не загружено. Нажми «Проверить сейчас».',
+                     keyboard(base_buttons,BACK))
+
+    if action=='weeks':
+        lines = []
+        for week in weeks:
+            mark = '✅ ' if week==current else ''
+            lines.append((mark+week_label(week), f'week:{week}'))
+        buttons = [lines[i:i+2] for i in range(0,len(lines),2)]
+        return reply(cfg,'📅 Выбери опубликованную неделю расписания.',
+                     keyboard(*buttons,[('Текущая неделя','week')],base_buttons,BACK))
+
+    if action=='week':
+        monday = current
+    else:
+        try:
+            monday = datetime.strptime(action.split(':',1)[1],'%Y-%m-%d').date()
+        except ValueError:
+            return reply(cfg,'Неделя недоступна.',keyboard([('Выбрать неделю','weeks')],BACK))
+        if monday.weekday()!=0 or monday not in weeks:
+            return reply(cfg,'Неделя недоступна.',keyboard([('Выбрать неделю','weeks')],BACK))
+
+    sunday = monday + timedelta(days=6)
+    lines = [f'📅 {GROUP} · {week_label(monday)}']
+    lines.append(f"Обновлено {local(cal['asof']):%d.%m в %H:%M} · Ульяновск")
+    if ts-cal['asof'] > 6*3600:
+        lines.append('Данные устарели. Нажми «Обновить».')
+    covered = set(cal.get('days', []))
+    per_day = {}
+    for lesson in sorted(cal.get('group', [])):
+        day = local(lesson[0]).date()
+        if monday <= day <= sunday:
+            per_day.setdefault(day, []).append(lesson)
+    weekdays = ('Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье')
+    for index,name in enumerate(weekdays):
+        day = monday + timedelta(days=index)
+        lines.append(f'\n{name}, {day:%d.%m}')
+        if str(day) not in covered:
+            lines.append('Расписание ещё не опубликовано.')
+        elif day not in per_day:
+            lines.append('Свободный день.')
+        else:
+            for start,room,subject,prof in per_day[day]:
+                lines.append(f'{period(start)} · ауд. {room}\n{subject}'+(f'\n{prof}' if prof else ''))
+    previous = [w for w in weeks if w<monday]
+    following = [w for w in weeks if w>monday]
+    navigation = []
+    if previous:
+        navigation.append(('← Предыдущая',f'week:{previous[-1]}'))
+    if following:
+        navigation.append(('Следующая →',f'week:{following[0]}'))
+    buttons = ([navigation] if navigation else []) + [[('📅 Выбрать неделю','weeks')],base_buttons,BACK]
+    return reply(cfg,'\n'.join(lines),keyboard(*buttons))
+
+
 def calendar_view(cal,action,ts):
     date=(local(ts)+timedelta(days=int(action in ('tomorrow','plan')))).date()
     title={'today':'📅 '+GROUP,'tomorrow':'📅 '+GROUP,'plan':'🎯 План на завтра','teachers':'👨‍🏫 Преподаватели'}[action]
@@ -629,7 +704,7 @@ COMMANDS = {
     'menu':'Главное меню','debts':'Мои долги','check':'Проверить сейчас',
     'next':'Следующая проверка','teachers':'Где преподаватели',
     'plan':'План на завтра','today':'Расписание на сегодня','tomorrow':'Расписание на завтра',
-    'schedule':'Общее расписание группы',
+    'schedule':'Общее расписание группы','week':'Расписание на неделю','weeks':'Выбор недели',
     'stats':'Статистика','notes':'Заметки и файлы','settings':'Настройки','cancel':'Отменить ввод заметки'
 }
 
@@ -651,7 +726,7 @@ def keyboard(*lines):
 MAIN=keyboard([('📚 Мои долги','debts'),('🔄 Проверить сейчас','check')],
               [('👨‍🏫 Преподаватели','teachers'),('🎯 План на завтра','plan')],
               [('📅 Сегодня','today'),('🗓 Завтра','tomorrow')],
-              [('🗓 Общее расписание','schedule')],
+              [('🗓 Общее расписание','schedule'),('📆 На неделю','week')],
               [('📝 Заметки','notes'),('📊 Статистика','stats')],
               [('🕒 Таймер','next'),('⚙️ Настройки','settings')])
 BOTTOM = {
@@ -697,7 +772,7 @@ def command(event, owner):
         return None
     if cb:
         action=cb.get('data','')
-        if action in COMMANDS or re.fullmatch(r'(edit|clear|open|remove|drop):[a-f0-9]{16}|page:[a-f0-9]{16}:[0-9]{1,6}|toggle:(plan|alerts|quiet|recovery)',action):
+        if action in COMMANDS or re.fullmatch(r'(edit|clear|open|remove|drop):[a-f0-9]{16}|page:[a-f0-9]{16}:[0-9]{1,6}|toggle:(plan|alerts|quiet|recovery)|week:[0-9]{4}-[0-9]{2}-[0-9]{2}',action):
             return action
         return None
     if any(msg.get(kind) for kind in MEDIA):
@@ -897,8 +972,10 @@ def handle(cfg,action,event,due,ts):
         for k,record in rows.items():
             lines.append('\n'+record+('\n📝 '+notes[k] if k in notes else ''))
         reply(cfg,'\n'.join(lines),keyboard([('👨‍🏫 Преподаватели','teachers'),('📝 Заметки','notes')],[('🔄 Проверить сейчас','check')],BACK))
+    elif action in ('week','weeks') or action.startswith('week:'):
+        show_week(cfg,cal,action,ts)
     elif action=='schedule':
-        reply(cfg,full_schedule(cal,ts),keyboard([('Сегодня','today'),('Завтра','tomorrow')],[('🔄 Проверить сейчас','check')],BACK))
+        reply(cfg,full_schedule(cal,ts),keyboard([('Сегодня','today'),('Завтра','tomorrow')],[('📆 На неделю','week'),('Выбрать неделю','weeks')],[('🔄 Проверить сейчас','check')],BACK))
     elif action in ('plan','today','tomorrow','teachers'):
         reply(cfg,calendar_view(cal,action,ts),keyboard([('Сегодня','today'),('Завтра','tomorrow')],[('🔄 Проверить сейчас','check')],BACK))
     elif action=='stats':

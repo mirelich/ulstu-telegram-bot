@@ -363,3 +363,27 @@ class FullSchedule(unittest.TestCase):
             self.assertEqual(text.count('Алгебра'),3)
             self.assertIn('21.12.2026',text)
             self.assertEqual(bot.BUTTONS['🗓 Общее расписание'],'schedule')
+
+class WeeklySchedule(unittest.TestCase):
+    def test_week_navigation(self):
+        ts=bot.datetime(2026,12,23,9,tzinfo=bot.LOCAL).timestamp()
+        cal={'asof':ts,'all_group':True,'days':['2026-12-21','2026-12-22','2026-12-28'],
+             'group':[[int(ts)-2*86400,'101','Алгебра','Иванов'],[int(ts)+5*86400,'202','Физика','Петров']]}
+        with patch.object(bot,'reply') as reply:
+            bot.show_week({},cal,'week',ts)
+            self.assertIn('Алгебра',reply.call_args.args[1])
+            self.assertNotIn('Физика',reply.call_args.args[1])
+            self.assertIn('Свободный день',reply.call_args.args[1])
+            self.assertIn('Расписание ещё не опубликовано',reply.call_args.args[1])
+            self.assertIn('week:2026-12-28',str(reply.call_args.args[2]))
+            bot.show_week({},cal,'week:2026-12-28',ts)
+            self.assertIn('Физика',reply.call_args.args[1])
+            self.assertNotIn('Алгебра',reply.call_args.args[1])
+            bot.show_week({},cal,'weeks',ts)
+            self.assertIn('week:2026-12-21',str(reply.call_args.args[2]))
+            bot.show_week({},cal,'week:2026-02-31',ts)
+            self.assertIn('Неделя недоступна',reply.call_args.args[1])
+        self.assertEqual(bot.BUTTONS['📆 На неделю'],'week')
+        cb={'callback_query':{'data':'week:2026-12-28','message':{'chat':{'type':'private','id':10}},'from':{'id':10}}}
+        self.assertEqual(bot.command(cb,10),'week:2026-12-28')
+        self.assertIsNone(bot.command(cb,11))
